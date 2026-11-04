@@ -5,6 +5,10 @@ Analyze pointwise LLM-as-judge results (evaluate_pointwise.py JSONL) and write a
 Per model: mean score per criterion and aspect, mean total, win rate and mean rank.
 Scores are absolute; win rate and rank are relative to the set of models compared
 (--models), and are computed only on incidents where every compared model was judged.
+Summary scores include a fixed format penalty for template text the answer left unfilled
+(recorded by evaluate_pointwise.py, detected with a regex): severity_assessment is set to 1, and
+if an event line still holds a template instruction, evidence_coverage and translation_clarity are
+capped at 3. --no-format-penalty reports the raw judge scores.
 For risk, the winner of an incident is the model with the highest cause + risk total
 (the same rule as evaluate_risk.py). Ties share the win and the rank.
 
@@ -23,7 +27,24 @@ ASPECT_ORDER = ['summary', 'cause', 'risk']
 ASPECT_MAX = {'summary': 40, 'cause': 30, 'risk': 30}
 
 
-def load(path: str, judge: str = None, rubric: str = None) -> List[Dict]:
+def apply_format_penalty(r: Dict) -> bool:
+    """Penalize a summary record with unfilled template text in place; True if penalized."""
+    if 'template_leftovers' not in r:
+        raise SystemExit(f"summary record without template flags ({r['model']}, {r['incident_id'][:8]}); "
+                         "re-judge or backfill it, or use --no-format-penalty")
+    if not r['template_leftovers']:
+        return False
+    scores = dict(r['scores'])
+    scores['severity_assessment'] = 1
+    if r['template_event_lines']:
+        for d in ('evidence_coverage', 'translation_clarity', 'clarity'):  # 'clarity' in pointwise-v1
+            if d in scores:
+                scores[d] = min(scores[d], 3)
+    r['judge_scores'], r['scores'], r['total'] = r['scores'], scores, sum(scores.values())
+    return True
+
+
+def load(path: str, judge: str = None, rubric: str = None, format_penalty: bool = True) -> List[Dict]:
     with open(path) as f:
         records = [json.loads(line) for line in f if line.strip()]
     # Keep the latest result per (incident, model, aspect, judge, rubric) if a run wrote duplicates
@@ -43,6 +64,8 @@ def load(path: str, judge: str = None, rubric: str = None) -> List[Dict]:
         records = [r for r in records if r['judge'] == judge]
     elif len(judges) > 1:
         raise SystemExit(f"{path} mixes judges {judges}; pick one with --judge")
+    for r in records:
+        r['format_penalty'] = format_penalty and r['aspect'] == 'summary' and apply_format_penalty(r)
     return records
 
 
@@ -60,7 +83,7 @@ def rank_with_ties(totals: Dict[str, float]) -> Dict[str, float]:
     return ranks
 
 
-def analyze(records: List[Dict], models: List[str] = None) -> str:
+def analyze(records: List[Dict], models: List[str] = None, format_penalty: bool = True) -> str:
     aspects = [a for a in ASPECT_ORDER if any(r['aspect'] == a for r in records)]
     all_models = list(dict.fromkeys(r['model'] for r in records))
     models = models or all_models
@@ -90,6 +113,12 @@ def analyze(records: List[Dict], models: List[str] = None) -> str:
     for iid in complete:
         by_cat[category[iid]] += 1
     lines.append(f"- **Categories:** {', '.join(f'{c} {n}' for c, n in sorted(by_cat.items()))}")
+    if 'summary' in aspects:
+        penalized = sum(1 for r in records if r['format_penalty'] and r['model'] in models)
+        lines.append(f"- **Format penalty:** {penalized} summaries left template text unfilled "
+                     "(severity_assessment = 1; template text in an event line also caps evidence_coverage "
+                     "and translation_clarity at 3)" if format_penalty
+                     else "- **Format penalty:** off (raw judge scores)")
     empties = sum(1 for r in records if r.get('empty') and r['model'] in models)
     if empties:
         lines.append(f"- **Empty answers** (scored 1 on every criterion without a judge call): {empties}")
@@ -155,11 +184,14 @@ def main():
     parser.add_argument('--models', default=None, help='Comma-separated model labels to compare (default: all)')
     parser.add_argument('--judge', default=None, help='Judge to select if the file mixes judges')
     parser.add_argument('--rubric', default=None, help='Rubric version to select if the file mixes versions')
+    parser.add_argument('--no-format-penalty', action='store_true',
+                        help='Report raw judge scores for summary (no penalty for unfilled template text)')
     parser.add_argument('--output', '-o', default=None, help='Markdown report path (default: print)')
     args = parser.parse_args()
 
     models = [m.strip() for m in args.models.split(',')] if args.models else None
-    report = analyze(load(args.results, args.judge, args.rubric), models)
+    penalty = not args.no_format_penalty
+    report = analyze(load(args.results, args.judge, args.rubric, penalty), models, penalty)
     if args.output:
         with open(args.output, 'w') as f:
             f.write(report + "\n")

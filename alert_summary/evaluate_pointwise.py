@@ -21,6 +21,10 @@ Rubric versions (stored in every record; results of different versions are not c
                   clarity became translation_clarity (restating the DAG scores 1-3).
                   v1 rewarded summaries that copied the DAG and its labels.
 
+Summary records also store any template text the answer left unfilled from the prompt's output
+format ('template_leftovers', 'template_event_lines'); analyze_pointwise.py turns it into a fixed
+format penalty. It is detected with a regex, not by the judge (the judge did not penalize it).
+
 Results are appended to a JSONL file, one line per (incident, model, aspect). Re-running
 skips what is already judged, so new models can be added incrementally with --add.
 
@@ -185,6 +189,20 @@ def copied_share(text: str, dag: str, n: int = 5) -> float:
     dag_grams = {tuple(dag_words[i:i + n]) for i in range(len(dag_words) - n + 1)}
     grams = [tuple(words[i:i + n]) for i in range(len(words) - n + 1)]
     return sum(g in dag_grams for g in grams) / len(grams)
+
+
+# Template text from the summary prompt's output format, left unfilled: bracketed instructions
+# ("[Your clear summary]", "[YOUR_ASSESSED_SEVERITY]") or a bracketed list of severity levels
+# instead of counts ("Severity breakdown: [CRITICAL, HIGH, MEDIUM, INFO]")
+_LEVEL = r'(?:CRITICAL|HIGH|MEDIUM|LOW|INFO)'
+TEMPLATE_LEFTOVER = re.compile(r'\[(?:Your|YOUR)[^\]]*\]|\[' + _LEVEL + r'\s*[,|/]\s*' + _LEVEL + r'[^\]]*\]')
+TEMPLATE_EVENT_LINE = re.compile(r'^\s*[•*-].*\[(?:Your|YOUR)', re.M)
+
+
+def template_flags(text: str) -> Dict:
+    """Template text left unfilled, and how many event lines still hold an instruction."""
+    return {'template_leftovers': list(dict.fromkeys(TEMPLATE_LEFTOVER.findall(text))),
+            'template_event_lines': len(TEMPLATE_EVENT_LINE.findall(text))}
 
 
 def build_prompt(aspect: str, incident: Dict, text: str) -> str:
@@ -395,6 +413,8 @@ def main():
             'judge': args.judge,
             'rubric': RUBRIC_VERSION[job['aspect']],
         }
+        if job['aspect'] == 'summary':
+            record.update(template_flags(job['text']))
         if not job['text']:
             # Empty answer: lowest score on every criterion, no judge call
             scores = {d: 1 for d in ASPECTS[job['aspect']]['dims']}

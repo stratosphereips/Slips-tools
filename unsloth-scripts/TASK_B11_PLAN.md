@@ -1,7 +1,7 @@
 # Task B11 — Plan: Fine-Tuning Smaller, More Recent Models
 
 **Date:** 2026-10-26  
-**Status:** Plan — not started  
+**Status (2026-11-04):** steps 1–6 done; step 7 partly done (see [Status](#status-2026-11-04))  
 **NLnet task:** B11 = NLnet Task 23 (adjusted in the 2026-07-10 amendment)
 
 ---
@@ -130,6 +130,8 @@ New configs (copies of the two base configs, only `model_name` / `output_dir` ch
 
 Small models on the A40: expected well under an hour per run.
 
+**Done 2026-10-26 16:10** — all four runs finished (7–28 min each), results in `TASK_B11_REPORT.md`.
+
 **Started 2026-10-26 15:08** on the training machine, sequentially, by
 `~/b11_runs/run_all.sh` (logs: `~/b11_runs/<config>.log`, progress:
 `~/b11_runs/status.txt`). Outputs go to `~/slips-tools/unsloth-scripts/<output_dir>` and
@@ -165,8 +167,8 @@ Steps:
    judge them.
 4. Report with `analyze_pointwise.py`; the published numbers are cited only as history.
 
-Status (2026-10-28 12:42): all four steps done, results in `TASK_B11_REPORT.md`. Pending: save
-the 47 / 67 evaluation inputs in the repo (gzipped).
+Status (2026-10-28 12:42): all four steps done, results in `TASK_B11_REPORT.md`. The 47 / 67
+evaluation inputs are committed gzipped (`alert_summary/datasets/standalone_{summary,risk}_eval.json.gz`).
 
 **Revised 2026-10-28 — summary rubric `pointwise-v2`.** The first summary rubric rewarded
 untuned models that copy the DAG and its Slips severity labels, and penalized correct
@@ -198,7 +200,17 @@ Status (2026-10-28 22:25): done, results in `TASK_B11_REPORT.md`. Built with
 Ollama 0.19; Ollama ignores `max_completion_tokens` (cap via `num_predict` in the Modelfile); the
 Modelfile lacked the template's default system prompt; and the standard unsloth QLoRA merge loses part
 of the fine-tuning for Qwen3-0.6B — fixed with `merge_dequant.py` (merge into the dequantized 4-bit
-base). Recommended: Qwen3.5-0.8B q4_k_m.
+base). Recommended at the time: Qwen3.5-0.8B q4_k_m (standard merge) — superseded, see below.
+
+Addendum (2026-10-29 14:51): Qwen3.5-0.8B re-merged with `merge_dequant.py --unsloth` and quantized
+(`-dq` tags): no consistent gain, so the standard merge is kept for it. Summary scores now include a
+fixed format penalty for unfilled template text (regex in `evaluate_pointwise.py`, applied by
+`analyze_pointwise.py`; #31). The recommendation is unchanged.
+
+Addendum (2026-10-30): Qwen2.5-1.5B quantized and judged the same way (standard and dq merge) for a
+like-for-like comparison: the dq merge is neutral for it too; Qwen3.5-0.8B ≈ Qwen2.5-1.5B. Decision
+(2026-11-02): all models are built with `merge_dequant.py` (required for Qwen3-0.6B, neutral for the
+others), so the dq builds are the reference from here on.
 
 Original plan:
 - GGUF q4_k_m / q5_k_m / q8_0 via a parameterized copy of `publish_to_ollama_unified.sh`
@@ -209,11 +221,37 @@ Original plan:
 - Evaluate each quant the same way as in B9.
 
 ### 6. Raspberry Pi 5 performance
-With `benchmark_models/`: tokens/s, time to first token, RAM, total time per incident
+
+**Done 2026-11-02 – 2026-11-03**, results in `TASK_B11_REPORT.md`. New scripts in `rpi_bench/`
+instead of `benchmark_models/` (real eval prompts, Ollama's own timings, temperature/throttling).
+All 18 dq quants (3 models × 2 tasks × 3 quants), 5 median incidents per task, in Ollama 0.19 and
+llama.cpp with identical prompts and settings, plus llama-bench for context length / flash attention.
+Pi 5 reached via `ssh rpi` (gateway `labsin-gw`).
+
+- Per incident (summary + cause + risk): Qwen3.5-0.8B 2.2–2.5 min with llama.cpp, 5.2–6.0 min with
+  Ollama; Qwen3-0.6B 2.6–3.1 / 8.0–8.7 min; Qwen2.5-1.5B 3.7–5.0 / 7.5–8.9 min. Peak RAM ≤ 4 GB.
+- Flash attention slows generation on the Pi's CPU; use `-fa off` with llama.cpp.
+
+Original plan: with `benchmark_models/`: tokens/s, time to first token, RAM, total time per incident
 (summary + cause + risk), for each small model and quant vs Qwen2.5-1.5B. This is the
 core evidence for the "lightweight" claim. Needs access to a Pi 5.
 
 ### 7. Deliverables
+
+**Recommendation (2026-11-04):** Qwen3.5-0.8B, dq merge, q4_k_m or q8_0, served with llama.cpp
+(`-fa off`) on the Pi, with cooling. Details in `TASK_B11_REPORT.md`.
+
+| Deliverable | Status |
+|---|---|
+| HF models `stratosphere/qwen3.5-0.8b-slips-immune-summarization` / `-risk` (BF16 + GGUF q4_k_m / q5_k_m / q8_0, model cards) | **Done 2026-11-04** |
+| Ollama models with all quant tags | Not done — decided 2026-11-04 to publish the 0.8B on HF only (GGUF + llama.cpp) |
+| Qwen2.5-1.5B Ollama tags fixed (default `SYSTEM`, `num_ctx`, `num_predict`; #29) | **Done 2026-11-04** (summarization + risk; unified unchanged) |
+| Qwen2.5-1.5B HF cards updated (exact prompts, system prompt, pointwise scores, Pi speed) | **Done 2026-11-04** (unified card unchanged) |
+| `TASK_B11_REPORT.md` (dated entries) | **Done** (Pi benchmark and recommendation added 2026-11-04) |
+| `TASK_B11_REPORT_nlnet.md` | Not started |
+| Docs pages in StratosphereLinuxIPS (procedure, results, RPi performance) linked from `Immune.md` | Not started |
+
+Original list:
 - HF models, e.g. `stratosphere/qwen3.5-0.8b-slips-immune-summary` / `-risk`
 - Ollama models with all quant tags
 - Docs pages in StratosphereLinuxIPS (procedure, results, RPi performance) linked from `Immune.md`
@@ -239,10 +277,32 @@ Kept on purpose so the comparison with Qwen2.5-1.5B is like-for-like:
 
 ## Open Decisions
 
-1. Model set: Qwen3.5-0.8B + Qwen3-0.6B (default), or add LFM / Gemma.
-2. Raspberry Pi 5 access for step 6.
+1. ~~Model set~~ — Qwen3.5-0.8B + Qwen3-0.6B (LFM / Gemma not included).
+2. ~~Raspberry Pi 5 access~~ — Pi 5 at the lab (`ssh rpi`).
 3. Whether the corrected pipeline (token-aware truncation, fair new evaluation set) is done
-   later as a follow-up, or folded into B11.
+   later as a follow-up, or folded into B11. **Still open.**
+
+---
+
+## Status (2026-11-04)
+
+Done: steps 1–6, the HF publication of the 0.8B models, the Qwen2.5-1.5B Ollama / card fixes, the
+B11 report.
+
+Remaining:
+- [ ] Back up the LoRA adapters from the training machine before it is released (B11 Qwen3 / Qwen3.5
+      0.68 GB, Qwen2.5 summary / risk 0.59 GB, unified v2 / v3 1.15 GB; final weights only). Joker has
+      ~2.5 GB free — target the Pi or private HF repos.
+- [ ] `TASK_B11_REPORT_nlnet.md`.
+- [ ] StratosphereLinuxIPS docs pages (procedure, results, RPi performance) linked from `Immune.md`.
+- [ ] GitHub issues: #29 (standalone 1.5B tags fixed, unified still open), #30 (dq neutral for
+      Qwen2.5-1.5B and Qwen3.5-0.8B, required for Qwen3-0.6B).
+- [ ] Commit the uncommitted B11 files (`rpi_bench/`, `evaluate_pointwise.py`, `analyze_pointwise.py`,
+      `merge_dequant.py`, `TASK_B11_REPORT.md`, this plan).
+- [ ] Correct `finetuning_summarization_procedure.md` (lists lr 1e-5 / batch 8 from an earlier run; see
+      step 1).
+- [ ] Optional: end-to-end Pi times with `-fa off`; judge the llama.cpp answers; Qwen3.5 MTP head for
+      speculative decoding; unified Qwen2.5-1.5B card / Ollama tags (same prompt and system-prompt issues).
 
 ---
 
