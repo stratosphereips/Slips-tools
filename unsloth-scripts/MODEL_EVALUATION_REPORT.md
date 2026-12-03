@@ -193,7 +193,7 @@ answers in `eval_results/b11/quant/`
 | Qwen2.5-1.5B (published, for reference) | 986 MB | 1.1 GB | 1.6 GB |
 
 How the GGUF files were built (MTP head, `num_predict`, default system prompt, and the dequantized
-merge `merge_dequant.py`) is described in [`SMALL_MODELS_FINETUNING.md`](SMALL_MODELS_FINETUNING.md#export--merge-gguf-and-ollama). Below, "dq" =
+merge `merge_dequant.py`) is described in [`SMALL_MODELS_FINETUNING.md`](SMALL_MODELS_FINETUNING.md#5-the-surprise-merging-the-adapter) (sections 5 and 6). Below, "dq" =
 adapter merged into the dequantized 4-bit base.
 
 ### Results — Cause and Risk (67 incidents)

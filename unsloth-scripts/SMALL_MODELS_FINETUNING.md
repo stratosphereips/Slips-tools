@@ -5,169 +5,212 @@
 analysis tasks as the Qwen2.5-1.5B models: incident summarization and cause/risk analysis.  
 **Evaluation of these models:** [`MODEL_EVALUATION_REPORT.md`](MODEL_EVALUATION_REPORT.md) (NLnet task B10)
 
-This document covers how the models were trained, merged, exported and published. Their quality
-(LLM-judge scores, quantization, Raspberry Pi 5 benchmark) is reported separately in the evaluation report.
-
 ---
 
-## Training — Standalone Summary and Risk Models
+## 1. Why Smaller Models
 
-**Date:** 2026-10-26, 15:08–16:10  
-**Machine:** `jupyter-catancar--nlnet.dyn.cloud.e-infra.cz` — NVIDIA A40 46 GB, venv `~/venvs/unsloth`
-(torch 2.14.1+cu130, unsloth 2026.10.8, transformers 5.17.0, trl 1.15.0)  
-**Script:** `train_small.py` (copy of `train_qwen.py`, chat format from config)  
-**Runner:** `~/b11_runs/run_all.sh` (logs `~/b11_runs/<config>.log`)
+Slips is meant to run on small devices, and our reference device is a Raspberry Pi 5 with 8 GB of RAM,
+a 4-core ARM CPU and no GPU. Our first fine-tuned models, based on Qwen2.5-1.5B, already run there:
+one model summarizes Slips incidents, the other explains their cause and assesses their risk. But they
+are close to the limit of what the Pi can do comfortably. A 4-bit GGUF file of the 1.5B model is about
+1 GB, and processing a typical incident takes minutes.
 
-### Setup
+Since we trained those models, newer and smaller model families have appeared. Qwen3 and Qwen3.5 claim
+more capability per parameter than Qwen2.5, and Qwen3.5 adds an architecture designed to keep long inputs
+cheap. So the question for this task was simple:
 
-Everything identical to the Qwen2.5-1.5B baselines except the base model:
+> Can a model two or three times smaller, trained in exactly the same way, do the same job as our
+> Qwen2.5-1.5B models?
 
-| | Summary | Risk |
+To answer it fairly we changed only one thing, the base model. Everything else (datasets, prompts,
+hyperparameters, training length) stayed identical to the Qwen2.5-1.5B runs.
+
+## 2. The Two Candidates
+
+| | Qwen2.5-1.5B (reference) | Qwen3-0.6B | Qwen3.5-0.8B |
+|---|---|---|---|
+| Size vs reference | 1× | 2.5× smaller | 2× smaller |
+| Attention | full attention, 28 layers | full attention, 28 layers | hybrid: 6 full-attention + 18 linear-attention layers |
+| Tokenizer | Qwen2.5 (152k) | same as Qwen2.5 | new (248k) |
+| Extras | — | thinking mode (disabled) | vision encoder, multi-token-prediction head |
+
+The two candidates are interesting for different reasons:
+
+- **Qwen3-0.6B** is the cleanest comparison. It shares the Qwen2.5 tokenizer, so it sees exactly the same
+  tokens and its training loss can be compared directly with the reference.
+- **Qwen3.5-0.8B** is the most promising for the Pi. Only 6 of its 24 layers use full attention; the
+  rest use linear attention with a fixed-size state. That means its memory per input token is much
+  smaller, which matters when every incident is a prompt of a few thousand tokens. It is also the least
+  standard model: a different tokenizer, a vision encoder we do not need, and an extra prediction head.
+
+## 3. Same Recipe, Different Base
+
+The training recipe is the one used for the published Qwen2.5-1.5B models:
+
+| | Summary | Cause / risk |
 |---|---|---|
-| Baseline config | `config_summary_4096_20gb.yaml` | `config_risk_4096_20gb.yaml` |
-| Training data | `train_dataset.json` (461) / `eval_dataset.json` (52) | `risk_combined_train_dataset.json` (1328) / `risk_combined_eval_dataset.json` (148) |
-| Hyperparameters | LoRA r=64, alpha 64, RSLoRA, dropout 0, lr 2e-5 cosine, 3 epochs, effective batch 16, seq 4096, 4-bit QLoRA, bf16 | same |
-| Chat format | `qwen-2.5` ChatML (no thinking tags), response-only loss | same |
+| Training data | 461 incidents (52 held out for evaluation) | 1,328 examples (148 held out) |
+| Dataset on Hugging Face | `stratosphere/immune-summary-sft-dataset` | `stratosphere/immune-risk-sft-dataset` |
+| Method | QLoRA with Unsloth: 4-bit base model, LoRA adapter trained on top | same |
+| Hyperparameters | LoRA r=64, alpha 64, RSLoRA, dropout 0, lr 2e-5 cosine, 3 epochs, effective batch 16, max length 4,096 tokens, bf16 | same |
+| Prompt format | ChatML, no thinking tags, loss on the answer only | same |
 
-Qwen3.5-0.8B additionally has LoRA on its linear-attention projections (`in_proj_qkv`,
-`in_proj_z`, `out_proj`) so all 24 layers get attention adapters (18 of its layers use
-linear attention). Its vision encoder is not trained.
+Each model gets two adapters, one per task, exactly like the reference.
 
-### Configs and Outputs
+Only one adjustment was needed, and it was for Qwen3.5-0.8B. The default LoRA target list only covers
+standard attention projections, which in Qwen3.5 exist in just 6 of the 24 layers. With the default list
+only 4% of the model would be adapted, much less than what r=64 means for the other models. We added the
+linear-attention projections (`in_proj_qkv`, `in_proj_z`, `out_proj`) so every layer gets an adapter. The
+vision encoder is left untouched.
 
-All outputs in `~/slips-tools/unsloth-scripts/` on the training machine.
+## 4. Training Was the Easy Part
 
-| Config | Base model | Adapter dir | Merged 16-bit dir |
-|--------|-----------|-------------|-------------------|
-| `config_summary_qwen3-0.6b.yaml` | `unsloth/Qwen3-0.6B` | `qwen3_0.6b_summary_finetuned` | `qwen3_0.6b_summary_finetuned_merged_16bit` (1.2 GB) |
-| `config_risk_qwen3-0.6b.yaml` | `unsloth/Qwen3-0.6B` | `qwen3_0.6b_risk_finetuned` | `qwen3_0.6b_risk_finetuned_merged_16bit` (1.2 GB) |
-| `config_summary_qwen3.5-0.8b.yaml` | `unsloth/Qwen3.5-0.8B` | `qwen3.5_0.8b_summary_finetuned` | `qwen3.5_0.8b_summary_finetuned_merged_16bit` (1.7 GB, incl. vision encoder) |
-| `config_risk_qwen3.5-0.8b.yaml` | `unsloth/Qwen3.5-0.8B` | `qwen3.5_0.8b_risk_finetuned` | `qwen3.5_0.8b_risk_finetuned_merged_16bit` (1.7 GB, incl. vision encoder) |
+All four runs finished in minutes on a single NVIDIA A40:
 
-### Results
+| Model | Task | Trainable params | Records used (train / eval) | Time | Final train loss | Final eval loss |
+|-------|------|------------------|-----------------------------|------|------------------|-----------------|
+| Qwen2.5-1.5B (reference) | summary | — | ~301 / — | — | 0.217 | **0.196** |
+| Qwen3-0.6B | summary | 40.4M | 301/461 / 34/52 | 7 min | 0.201 | 0.203 |
+| Qwen3.5-0.8B | summary | 40.9M | 299/461 / 34/52 | 13 min | 0.194 | **0.178** |
+| Qwen2.5-1.5B (reference) | risk | — | ~912 / — | — | 1.057 | **1.198** |
+| Qwen3-0.6B | risk | 40.4M | 912/1328 / 96/148 | 14 min | 1.123 | 1.270 |
+| Qwen3.5-0.8B | risk | ~41M | 908/1328 / 96/148 | 28 min | 0.948 | **1.173** |
 
-| Model | Task | Trainable params | Records used (train / eval) | Steps | Time | Final train loss | Final eval loss |
-|-------|------|------------------|-----------------------------|-------|------|------------------|-----------------|
-| Qwen2.5-1.5B (baseline) | summary | — | ~301 / — | 57 | — | 0.217 | **0.196** |
-| Qwen3-0.6B | summary | 40.4M | 301/461 / 34/52 | 57 | 7 min | 0.201 | 0.203 |
-| Qwen3.5-0.8B | summary | 40.9M | 299/461 / 34/52 | 57 | 13 min | 0.194 | **0.178** |
-| Qwen2.5-1.5B (baseline) | risk | — | ~912 / — | 171 | — | 1.057 | **1.198** |
-| Qwen3-0.6B | risk | 40.4M | 912/1328 / 96/148 | 171 | 14 min | 1.123 | 1.270 |
-| Qwen3.5-0.8B | risk | ~41M | 908/1328 / 96/148 | 171 | 28 min | 0.948 | **1.173** |
+The losses gave a first, encouraging signal:
 
-Baseline values read from `qwen_finetuned_4096_20gb` and `qwen_risk_finetuned`
-`trainer_state.json` (the published standalone models).
+- **Qwen3-0.6B** ends slightly above the reference on both tasks (summary 0.203 vs 0.196, risk 1.270 vs
+  1.198). Since the tokenizer is the same, this comparison is direct: a small gap for a model 2.5× smaller.
+- **Qwen3.5-0.8B** has the lowest eval loss on both tasks. Its tokenizer is different, so per-token losses
+  are only indicative. Whether the answers are actually better is a question for the evaluation (task B10).
+- Qwen3.5 trains about 2× slower than Qwen3 at similar size, because its linear-attention layers do not
+  use the optimized kernels in our setup.
 
-### Observations
+The "records used" column also shows an inherited limitation. About a third of the records are longer
+than the 4,096-token training limit and contribute nothing to training. These are the longest and most
+complex incidents. We kept this on purpose so the comparison with the reference stays like for like (the
+step counts are identical), and it is tracked as Slips-tools issue #39.
 
-- **Like-for-like data.** The step counts equal the baselines (57 / 171): the same ~31–35%
-  of records are dropped by the 4096-token cutoff for all models (see
-  `TRAINING_TRUNCATION_ISSUE.md`). Qwen3 shares Qwen2.5's tokenizer, so it drops exactly the
-  same records; Qwen3.5's tokenizer drops 2–4 more.
-- **Qwen3-0.6B vs Qwen2.5-1.5B** (same tokenizer, so losses are directly comparable): slightly
-  higher eval loss on both tasks (summary 0.203 vs 0.196, risk 1.270 vs 1.198) — a small gap
-  for a model 2.5× smaller.
-- **Qwen3.5-0.8B** has the lowest eval loss on both tasks (summary 0.178, risk 1.173). Its
-  tokenizer is different (248k vs 152k vocabulary), so per-token losses are only indicative;
-  the judge evaluation decides.
-- Qwen3.5 trains ~2× slower than Qwen3 at similar size (its linear-attention layers don't use
-  the optimized kernels).
-- The merged Qwen3.5 models keep the vision encoder (~100M params), unchanged; text-only
-  use is unaffected.
+## 5. The Surprise: Merging the Adapter
 
-Evaluation of these models: [`MODEL_EVALUATION_REPORT.md`](MODEL_EVALUATION_REPORT.md).
+Training produces an adapter, a small set of weights that sits on top of the base model. To export a
+single model file for the Pi, the adapter has to be merged into the base weights. This is usually
+treated as a formality, and it was where we found the most interesting problem of the task.
 
----
+The first GGUF files of the Qwen3-0.6B risk model scored about 3 points lower than the
+same model served in 4-bit, at every quantization level. That included q8_0, which is nearly lossless.
+If even the 8-bit file was worse, the loss had to happen before quantization.
 
-## Export — Merge, GGUF and Ollama
+We took the merged model and ran it on 12 incidents with greedy decoding, in
+different precisions, and looked at a simple marker of quality: how many specific IPs and ports each
+cause analysis cites.
 
-**Date:** 2026-10-28 17:20 – 22:25; addendum 2026-10-29 12:00 – 14:51 (Qwen3.5-0.8B dq quants,
-summary format penalty)  
-**Machine:** joker (Ollama 0.19.0, llama.cpp in `~/.unsloth/llama.cpp`, TITAN V shared with a running llama-server)  
-**Scripts:** `quantize_to_ollama_small.sh` (parameterized copy of `publish_to_ollama_unified.sh`, local
-build only, `--push` to publish), `merge_dequant.py` (new, see below)  
-**Ollama tags (local only, not pushed):** `stratosphere/qwen3.5-0.8b-slips-immune-{summary,risk}:{q4_k_m,q5_k_m,q8_0}`,
-`stratosphere/qwen3-0.6b-slips-immune-{summary,risk}[-dq]:{q4_k_m,q5_k_m,q8_0}`,
-`stratosphere/qwen3.5-0.8b-slips-immune-{summary,risk}-dq:{q4_k_m,q5_k_m,q8_0}`
+| How the merged Qwen3-0.6B risk model was run | Specific IPs/ports cited per answer | Words |
+|---|---|---|
+| 4-bit (NF4), as during training and evaluation | 1–5 (mean 3.0) | ~190 |
+| 16-bit (fp16) | 0 (one answer 1) | ~150 |
+| 16-bit (bf16) | 0 (one answer 1) | ~145 |
+| GGUF q8_0 via Ollama (6 incidents) | 0 | ~140 |
+
+The GGUF file faithfully reproduced the merged 16-bit model. It was the 16-bit model itself that had lost
+part of the fine-tuning.
+
+**The cause.** With QLoRA, the adapter is trained on top of the **4-bit** version of the base model. The
+standard merge (Unsloth's `merged_16bit`) adds it to the **original 16-bit** weights instead. Those are
+close to the 4-bit weights, but not equal. For a 0.6B model the difference was enough to change the
+behaviour: the adapter was correcting a model that is not quite the one it is now attached to. Serving the
+merged model in 4-bit again happened to hide the problem, because it brought the base back close to what
+the adapter had seen.
+
+**The fix.** We wrote [`merge_dequant.py`](merge_dequant.py), which merges the adapter into the
+**dequantized 4-bit weights**, exactly the weights used during training (the "dq merge"). With it, the
+16-bit model behaves like the 4-bit one again (about 2 specific IPs/ports per answer, ~175 words). For
+Qwen3.5-0.8B, whose base is quantized on the fly by Unsloth rather than loaded from a 4-bit checkpoint,
+the script loads the adapter through Unsloth exactly as in training and rebuilds the 186 quantized layers
+(`--unsloth` option). The vision encoder and the extra prediction head are kept as they are.
+
+The dq merge is not simply "the better merge". It fixed the Qwen3-0.6B risk model, made no
+difference for Qwen3.5-0.8B, and the full-precision evaluation later showed that the better merge depends
+on the model and the task (see [Full Precision (BF16) — Summary](MODEL_EVALUATION_REPORT.md#full-precision-bf16--summary)
+in the evaluation report). Our practice now is to build both merges and evaluate them, instead of assuming
+the merge is neutral. The finding was reported as Slips-tools issue #30.
+
+## 6. Getting the Models onto the Pi
+
+The merged models are converted to GGUF, the format of llama.cpp, which runs efficiently on CPUs and is
+also what Ollama uses. Each model is exported at three quantization levels:
 
 | Model | q4_k_m | q5_k_m | q8_0 |
 |---|---|---|---|
 | Qwen3-0.6B | 379 MB | 424 MB | 610 MB |
 | Qwen3.5-0.8B | 505 MB | 552 MB | 775 MB |
-| Qwen2.5-1.5B (published, for reference) | 986 MB | 1.1 GB | 1.6 GB |
+| Qwen2.5-1.5B (reference) | 986 MB | 1.1 GB | 1.6 GB |
 
-### Build issues found and fixed
+The 4-bit Qwen3.5-0.8B file is half the size of the reference. Getting there took three fixes, each of
+which would have silently broken the deployment:
 
-1. **Qwen3.5 MTP head.** The current llama.cpp converter adds Qwen3.5's multi-token-prediction head as an
-   extra block (`block_count` 25, `nextn_predict_layers` 1); Ollama 0.19 refuses to load it
-   (`qwen3next: layer 24 missing attn_qkv/attn_gate projections`). Converted with `--no-mtp`
-   (`quantize_to_ollama_small.sh --no-mtp`). The MTP head is only used for speculative decoding and is
-   not fine-tuned.
-2. **Ollama ignores `max_completion_tokens`.** Our inference scripts send `max_completion_tokens`
-   (what `serve_model.py` reads); Ollama's OpenAI endpoint only honours `max_tokens`, so generation was
-   uncapped: one request generated 81,920 tokens in 464 s (the returned answer was still short, so the
-   time is lost). Fixed by setting `PARAMETER num_predict` in the Modelfile
-   (`--num-predict 1024` summary, `512` risk).
-3. **Default system prompt.** The `qwen-2.5` chat template used in training and by `serve_model.py`
-   inserts "You are Qwen, created by Alibaba Cloud. You are a helpful assistant." when a request has no
-   system message; the risk training records are user-only, so the risk models were trained with it.
-   The Ollama Modelfile template (copied from the published Qwen2.5 models) has no default. Added
-   `SYSTEM` to the Modelfile. Effect measured on all 12 variants: within ±0.75 points on every score and
-   without a consistent direction (runs without it kept in the JSONL as `... nosys`). **The published
-   Qwen2.5 Ollama models (summarization, risk, unified) also lack this default.**
+1. **Qwen3.5's extra prediction head.** Qwen3.5 ships a multi-token-prediction (MTP) head, used only for
+   speculative decoding. The llama.cpp converter adds it as an extra layer, and Ollama 0.19 refuses to
+   load the file. Since the head is not fine-tuned and not needed for normal generation, we export
+   without it (`--no-mtp`).
+2. **Unbounded answers.** Ollama's OpenAI-compatible endpoint ignores the `max_completion_tokens` parameter
+   our scripts send. One request generated 81,920 tokens in almost 8 minutes before stopping. The output
+   limit is now set inside the model file itself (`num_predict`: 1,024 tokens for summaries, 512 for risk).
+3. **The hidden system prompt.** The chat template used in training inserts Qwen's default system prompt
+   ("You are Qwen, created by Alibaba Cloud…") when a request has none. The risk training examples have no
+   system message, so the models were trained with that default in place. The Ollama model file we had
+   copied from the Qwen2.5 models did not have it, so we added it (`SYSTEM`). In our tests the effect on
+   scores was small (within ±0.75 points), but the deployed model should see what it saw in training.
 
-### Finding: the standard QLoRA merge loses part of the fine-tuning for Qwen3-0.6B
+The third fix also applied to our published Qwen2.5-1.5B models on Ollama, which were missing the same
+default. Their summary and risk tags were rebuilt and republished; the unified model is still pending
+(Slips-tools issue #29).
 
-The first GGUF results for Qwen3-0.6B risk were ~3 points below its NF4 result at **every** quant
-level, q8_0 included. Since q8_0 is nearly lossless, the cause had to be upstream of the quantization.
-Same merged model, same 12 incidents, greedy decoding, on the A40:
+## 7.Published Models
 
-| Inference of the merged model | Specific IPs/ports cited per cause analysis | Words |
-|---|---|---|
-| NF4 (`serve_model_small.py --quant 4bit`, the evaluated setting) | 1–5 (mean 3.0) | ~190 |
-| fp16 | 0 (one answer 1) | ~150 |
-| bf16 | 0 (one answer 1) | ~145 |
-| GGUF q8_0 via Ollama (6 incidents) | 0 | ~140 |
+- **Qwen3.5-0.8B summary and risk models** on Hugging Face: `stratosphere/qwen3.5-0.8b-slips-immune-summarization`
+  and `stratosphere/qwen3.5-0.8b-slips-immune-risk`. Each repository has the BF16 weights (dq merge,
+  loadable as a text-only model with Transformers), the GGUF files at q4_k_m, q5_k_m and q8_0, the LoRA
+  adapter, the training configuration, and a model card with the exact prompts.
+- **Qwen3-0.6B is not published.** It was trained and evaluated in the same way, but its summary model is
+  unstable once quantized (some quantization levels leave parts of the output template unfilled) and it
+  slows down the most on long incidents. Its configurations are in this repository.
 
-So the GGUF quants faithfully reproduce the merged model at full precision; it is NF4 serving that
-behaves differently. The adapters are trained with QLoRA on a 4-bit base
-(`unsloth/Qwen3-0.6B-unsloth-bnb-4bit`), but unsloth's `save_pretrained_merged(..., "merged_16bit")`
-adds the LoRA delta to the **original 16-bit** weights. For a 0.6B model the difference between the two
-bases is large enough to change the behaviour; quantizing to NF4 again at serving time brings the base
-back close to what the adapter was trained on.
+## 8. Conclusions
 
-`merge_dequant.py` merges the adapter into the **dequantized 4-bit base** instead (exactly the weights
-used in training). With that merge, full precision behaves like NF4 again: fp16 / bf16 cite 2 specifics
-per answer on average, ~175 words. Quants built from it are labelled `dq`.
-
-For Qwen3.5-0.8B the base is quantized at load time by unsloth (`unsloth/Qwen3.5-0.8B` with
-`load_in_4bit`), not a pre-quantized checkpoint. `merge_dequant.py --unsloth` loads the adapter through
-unsloth exactly as in training and replaces the 186 quantized layers of the merged_16bit checkpoint with
-dequant(4-bit) + LoRA delta (relative change ~9% per layer, the NF4 rounding error; vision tower and MTP
-head kept). Unlike Qwen3-0.6B, the dq quants are **not** better: risk 27.97–29.45 vs 28.82–29.27 with
-the standard merge, summary 16.79–17.91 vs 16.11–17.83, differences in both directions and within judge
-noise. Qwen3.5-0.8B does not need the dequantized merge. For the published Qwen2.5-1.5B models the B9
-GGUF results matched NF4, so the effect is small at that size too. At full precision the picture is
-different for the summary models: see [Full Precision (BF16) — Summary](MODEL_EVALUATION_REPORT.md#full-precision-bf16--summary)
-in the evaluation report.
+- **Smaller, newer models can replace the 1.5B model with the same recipe.** No new data and no new
+  hyperparameters were needed; only Qwen3.5's linear-attention layers needed extra adapter targets. How
+  well they do is measured in the evaluation report (task B10).
+- **Merging is not a formality for very small models.** The standard QLoRA merge can lose part of the
+  fine-tuning, and the alternative is not always better. Both should be built and evaluated.
+- **Export details matter as much as training.** A missing output limit or system prompt does not raise an
+  error; it just makes the deployed model slower or slightly different from the one that was evaluated.
+- **Open points for the next training round:** the 4,096-token limit that drops the longest incidents
+  (#39), summary targets wrapped in code fences (#40), and training for chunked summarization of long
+  incidents (#36).
 
 ---
 
-## Published Models
+## Appendix: Reproducing the Runs
 
-**Date:** 2026-11-04
+**Environment:** NVIDIA A40 46 GB (e-infra training machine), torch 2.14.1+cu130, unsloth 2026.10.8,
+transformers 5.17.0, trl 1.15.0. Training on 2026-10-26; export on 2026-10-28/29 with Ollama 0.19.0 and
+llama.cpp.
 
-- **Hugging Face (new):** `stratosphere/qwen3.5-0.8b-slips-immune-summarization` and
-  `stratosphere/qwen3.5-0.8b-slips-immune-risk` — BF16 weights (dq merge, vision encoder kept, loads as
-  text-only with `AutoModelForCausalLM`; tested with Transformers 5.17), GGUF q4_k_m / q5_k_m / q8_0 in
-  `gguf/`, training `config.yaml`, model card with the pointwise scores and Pi speeds. No Ollama tags for
-  the 0.8B models.
-- **Qwen3-0.6B is not published.** It was trained and evaluated like the other models, but it is not
-  recommended for deployment (unstable summaries across quant levels, largest slowdown on long incidents;
-  see the evaluation report). Its configs are in this repository.
-- **Qwen2.5-1.5B Ollama tags fixed (#29):** all 8 summarization / risk tags re-pushed with the default
-  `SYSTEM`, `num_ctx 8192` and `num_predict` (1024 / 512); model blobs unchanged (verified against the
-  registry). The unified model's tags are unchanged.
-- **Qwen2.5-1.5B model cards updated:** exact training prompts (the cards' summary prompt lacked the
-  examples block and three rules, the risk prompt one rule), default system prompt documented, pointwise
-  scores and Pi speeds; the old listwise results removed. The unified card is unchanged.
+**Scripts:**
+- `train_small.py`: training (a copy of `train_qwen.py` that reads the chat format from the config)
+- `merge_dequant.py`: dequantized merge (`--unsloth` for Qwen3.5)
+- `quantize_to_ollama_small.sh`: GGUF conversion and quantization, Ollama model file (`--no-mtp`,
+  `--num-predict`); builds locally, `--push` publishes
+- `small_models/`: the run scripts used on the training machine, described in its README
+
+**Configurations and outputs:**
+
+| Config | Base model | Adapter | Merged 16-bit model |
+|--------|-----------|---------|---------------------|
+| `config_summary_qwen3-0.6b.yaml` | `unsloth/Qwen3-0.6B` | `qwen3_0.6b_summary_finetuned` | `qwen3_0.6b_summary_finetuned_merged_16bit` (1.2 GB) |
+| `config_risk_qwen3-0.6b.yaml` | `unsloth/Qwen3-0.6B` | `qwen3_0.6b_risk_finetuned` | `qwen3_0.6b_risk_finetuned_merged_16bit` (1.2 GB) |
+| `config_summary_qwen3.5-0.8b.yaml` | `unsloth/Qwen3.5-0.8B` | `qwen3.5_0.8b_summary_finetuned` | `qwen3.5_0.8b_summary_finetuned_merged_16bit` (1.7 GB, incl. vision encoder) |
+| `config_risk_qwen3.5-0.8b.yaml` | `unsloth/Qwen3.5-0.8B` | `qwen3.5_0.8b_risk_finetuned` | `qwen3.5_0.8b_risk_finetuned_merged_16bit` (1.7 GB, incl. vision encoder) |
+
+Reference values for Qwen2.5-1.5B are read from the `trainer_state.json` of the published models
+(`config_summary_4096_20gb.yaml`, `config_risk_4096_20gb.yaml`).
