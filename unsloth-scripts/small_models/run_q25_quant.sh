@@ -1,9 +1,9 @@
 #!/bin/bash
-# Qwen2.5-1.5B standalone summary/risk quants on the training machine, built like the B11 quants
+# Qwen2.5-1.5B standalone summary/risk quants on the training machine, built like the small-model quants
 # (Ollama 0.19, SYSTEM + num_predict in the Modelfile), from both merges:
 #   standard  = existing unsloth merged_16bit (what the published models were built from)
 #   dq        = merge_dequant.py (adapter merged into the dequantized 4-bit base)
-# then inference with the same scripts/arguments as the B11 quants.
+# then inference with the same scripts/arguments as the small-model quants.
 # Usage: nohup ~/b11_eval/run_q25_quant.sh > ~/b11_eval/q25/run.log 2>&1 &
 export PATH=~/ollama019/bin:$PATH
 PY=~/venvs/unsloth/bin/python

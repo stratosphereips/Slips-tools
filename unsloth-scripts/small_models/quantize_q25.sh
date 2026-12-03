@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Quantize a merged 16-bit model to GGUF and register it with the local Ollama (task B11).
+# Quantize a merged 16-bit model to GGUF and register it with the local Ollama (small models).
 #
 # Parameterized copy of publish_to_ollama_unified.sh: the model directory and the Ollama
 # name are arguments, the Modelfile sets num_ctx, and nothing is pushed unless --push is given.

@@ -1,6 +1,6 @@
 #!/bin/bash
-# B11 inference: serve each model in NF4 (as the Qwen2.5 baseline) and run the baseline inference scripts.
-# Usage: nohup ~/b11_eval/run_b11_inference.sh > ~/b11_eval/run.log 2>&1 &
+# Small-model inference: serve each model in NF4 (as the Qwen2.5 baseline) and run the baseline inference scripts.
+# Usage: nohup ~/b11_eval/run_inference.sh > ~/b11_eval/run.log 2>&1 &
 cd ~/slips-tools/unsloth-scripts
 PY=~/venvs/unsloth/bin/python
 OUT=~/b11_eval/results
