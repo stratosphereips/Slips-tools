@@ -52,6 +52,12 @@ exact prompts and a llama.cpp command to run them.
 | [`rpi_temperature_logger/`](rpi_temperature_logger/) | Raspberry Pi temperature logger. |
 | [`web/`](web/) | Dashboards of the earlier model evaluation. |
 
+## Acknowledgements
+
+The models were fine-tuned and evaluated on the GPU infrastructure of
+[MetaCentrum](https://metacentrum.cz/), part of e-INFRA CZ. Computational resources were provided by the e-INFRA CZ
+project (ID:90254), supported by the Ministry of Education, Youth and Sports of the Czech Republic.
+
 ## License
 
 GPL-2.0, see [LICENSE](LICENSE).
